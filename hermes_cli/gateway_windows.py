@@ -1674,6 +1674,18 @@ def restart() -> None:
     """
     _assert_windows()
 
+    from gateway.run import _planned_restart_notification_path
+    from utils import atomic_json_write
+
+    try:
+        atomic_json_write(
+            _planned_restart_notification_path(),
+            {"requested_at": time.time(), "via_service": False, "detached": False},
+            indent=None,
+        )
+    except Exception as e:
+        print(f"⚠ Failed to write planned restart notification marker: {e}")
+
     stop()
 
     if not _wait_for_gateway_absent(timeout_s=30.0):
