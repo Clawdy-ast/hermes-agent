@@ -2319,10 +2319,41 @@ def save_config(
         _LAST_EXPANDED_CONFIG_BY_PATH[str(config_path)] = copy.deepcopy(current_normalized)
 
 
+def _strip_inline_comment(value: str) -> str:
+    """Truncate at a ``#`` that starts an inline comment, per python-dotenv semantics.
+
+    A ``#`` opens a comment only when it sits outside any quoted span AND is either at
+    the start of the value or preceded by whitespace. A ``#`` mid-token is data and is
+    preserved: URL fragments, generated passwords and base64 all legitimately carry one,
+    so blanket-stripping ``#`` would corrupt real credentials. That distinction is the
+    correctness boundary here, not an edge case.
+
+    Motivating bug (#IM-20260814): ``OPENCODE_GO_BASE_URL=https://opencode.ai/zen/go/v1
+    # Override default base URL`` baked the comment into the URL, 404-ing every request
+    through that provider for three weeks. Intermittently, because only the code paths
+    that rebuilt the client from .env saw the polluted value.
+    """
+    quote = ""
+    escaped = False
+    for i, ch in enumerate(value):
+        if escaped:
+            escaped = False
+        elif quote:
+            if ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#" and (i == 0 or value[i - 1].isspace()):
+            return value[:i].rstrip()
+    return value
+
+
 def _parse_env_value(raw_value: str) -> str:
     """Parse the small .env value subset Hermes writes itself (bare, 'single', or "double" with
-    ``\\"`` / ``\\\\`` escapes)."""
-    value = raw_value.strip()
+    ``\\"`` / ``\\\\`` escapes), discarding any inline ``#`` comment."""
+    value = _strip_inline_comment(raw_value.strip())
     if len(value) >= 2 and value[0] == value[-1] == '"':
         quoted = value[1:-1]
         parsed: list[str] = []
