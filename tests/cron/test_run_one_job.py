@@ -378,3 +378,36 @@ def test_run_one_job_installs_secret_scope_under_multiplex(monkeypatch, tmp_path
     assert ss.current_secret_scope() is None
 
 
+
+
+def test_strict_monitor_rejects_max_iteration_fallback():
+    """A monitor's useful-looking fallback is still a failed tick."""
+    result = {
+        "completed": False,
+        "failed": False,
+        "final_response": "Stopped after partial work",
+        "turn_exit_reason": "max_iterations_reached(20)",
+    }
+    assert s._cron_agent_result_error({"skills": ["eve-monitor"]}, result)
+
+
+def test_non_monitor_may_deliver_max_iteration_fallback():
+    """Existing conversational cron semantics remain compatible."""
+    result = {
+        "completed": False,
+        "failed": False,
+        "final_response": "Here is the partial answer",
+        "turn_exit_reason": "max_iterations_reached(20)",
+    }
+    assert s._cron_agent_result_error({"skills": []}, result) is None
+
+
+def test_strict_monitor_rejects_abnormal_exit_even_if_completed_flag_is_true():
+    """An abnormal exit reason cannot be a clean monitor completion."""
+    result = {
+        "completed": True,
+        "failed": False,
+        "final_response": "Partial report",
+        "turn_exit_reason": "tool_call_limit_reached",
+    }
+    assert s._cron_agent_result_error({"skill": "eve-monitor"}, result)

@@ -1762,7 +1762,71 @@ def _run_agent_with_watchdog(
     return result
 
 
-def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgent) -> str:
+def _cron_job_requires_strict_completion(job: dict) -> bool:
+    """Return whether a cron job must finish its declared work, not just reply.
+
+    ``strict_completion`` is an explicit job-level opt-in for future monitors.
+    Eve is also recognized by its stable ``eve-monitor`` skill so the existing
+    live job receives the corrected semantics without a destructive jobs-store
+    rewrite or a scheduler restart merely to add metadata.
+    """
+    if job.get("strict_completion") is True:
+        return True
+    skills = job.get("skills") or []
+    if isinstance(skills, str):
+        skills = [skills]
+    return "eve-monitor" in skills or job.get("skill") == "eve-monitor"
+
+
+def _cron_agent_exit_is_abnormal(turn_exit_reason: str) -> bool:
+    """Identify agent exit reasons that cannot represent a clean monitor tick."""
+    reason = turn_exit_reason.strip().lower()
+    if not reason:
+        return False
+    abnormal_markers = (
+        "max_iterations_reached(",
+        "tool_limit",
+        "tool_call_limit",
+        "iteration_limit",
+        "interrupted",
+        "aborted",
+        "cancelled",
+        "canceled",
+        "timeout",
+        "timed_out",
+    )
+    return any(marker in reason for marker in abnormal_markers)
+
+
+def _cron_agent_result_error(job: dict, result: dict) -> Optional[str]:
+    """Return a scheduler error when an agent result is not a clean completion."""
+    turn_exit_reason = str(result.get("turn_exit_reason") or "")
+    final_response_text = (result.get("final_response") or "").strip()
+    max_iteration_summary = (
+        result.get("failed") is not True
+        and result.get("completed") is False
+        and turn_exit_reason.startswith("max_iterations_reached(")
+        and bool(final_response_text)
+    )
+    strict_completion = _cron_job_requires_strict_completion(job)
+    abnormal_exit = _cron_agent_exit_is_abnormal(turn_exit_reason)
+    agent_incomplete = result.get("completed") is False
+    monitor_partial = strict_completion and (agent_incomplete or abnormal_exit)
+    if (
+        result.get("failed") is True
+        or (agent_incomplete and not max_iteration_summary)
+        or monitor_partial
+    ):
+        return (
+            result.get("error")
+            or final_response_text
+            or turn_exit_reason
+            or "agent reported failure"
+        )
+    return None
+
+
+def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgent, job: dict) -> str:
     """Deliverable final response from a ``run_conversation`` result. Raises RuntimeError on
     `failed=True`/`completed=False`: the error text may sit in `final_response` and would otherwise
     be delivered as the reply with the job marked ok."""
@@ -1779,8 +1843,9 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
         and turn_exit_reason.startswith("max_iterations_reached(")
         and bool(final_response_text)
     )
-    if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
-        raise RuntimeError(result.get("error") or final_response_text or "agent reported failure")
+    agent_result_error = _cron_agent_result_error(job, result)
+    if agent_result_error is not None:
+        raise RuntimeError(agent_result_error)
     if max_iteration_summary:
         logger.warning(
             "Job '%s' reached the iteration limit but produced a final fallback response; "
@@ -2271,7 +2336,7 @@ def run_job(
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
-        final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
+        final_response = _final_response_from_result(result, job_id, job_name, AIAgent, job)
         # Keep final_response clean for delivery logic (empty = no delivery).
         logged_response = final_response if final_response else "(No response generated)"
         output = _run_doc_header(job, job_name, job_id, prompt) + f"## Response\n\n{logged_response}\n"
