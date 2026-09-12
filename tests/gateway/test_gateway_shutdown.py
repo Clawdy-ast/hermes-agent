@@ -1,10 +1,12 @@
 import asyncio
 import subprocess
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import gateway.run as gateway_run
+import hermes_cli.gateway_windows as gateway_windows
 from gateway.config import HomeChannel, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.restart import DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE
@@ -444,3 +446,40 @@ async def test_shutdown_mcp_servers_nonblocking_completes_fast_path():
         done = await gateway_run._shutdown_mcp_servers_nonblocking(timeout=5)
     assert done is True
     assert calls == [1]
+# ── Windows CLI restart planned-restart notification marker ─────────────────
+#
+# `hermes gateway restart` on Windows stops the gateway externally and
+# relaunches it, rather than going through the in-process restart flow that
+# writes ``.restart_pending.json`` itself. Without a marker written on this
+# path, the new gateway process's startup never sends the home-channel
+# "Gateway online" notification. Plain `stop()` must stay silent — only a
+# `restart()` should announce itself.
+
+
+def test_windows_cli_restart_writes_planned_restart_marker(monkeypatch, tmp_path):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    monkeypatch.setattr(gateway_windows, "stop", lambda: None)
+    monkeypatch.setattr(gateway_windows, "start", lambda: None)
+    monkeypatch.setattr(gateway_windows, "_wait_for_gateway_absent", lambda *a, **k: True)
+    monkeypatch.setattr(gateway_windows, "_wait_for_gateway_ready", lambda *a, **k: True)
+
+    gateway_windows.restart()
+
+    marker_path = tmp_path / ".restart_pending.json"
+    assert marker_path.exists()
+    data = json.loads(marker_path.read_text())
+    assert "requested_at" in data
+
+
+def test_windows_cli_stop_writes_no_planned_restart_marker(monkeypatch, tmp_path):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: False)
+    monkeypatch.setattr(gateway_windows, "_collect_gateway_stop_pids", lambda *a, **k: [])
+    monkeypatch.setattr(gateway_windows, "_force_terminate_known_gateway_pids", lambda *a, **k: 0)
+
+    gateway_windows.stop()
+
+    assert (tmp_path / ".restart_pending.json").exists() is False
