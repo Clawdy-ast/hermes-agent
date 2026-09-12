@@ -26,6 +26,13 @@ from gateway.config import Platform
 # Helpers
 # ---------------------------------------------------------------------------
 
+# windows_hide_flags() returns CREATE_NO_WINDOW on Windows and 0 elsewhere, so the
+# expected value has to follow the platform rather than hardcode either one.
+from hermes_cli._subprocess_compat import windows_hide_flags as _whf
+
+_CREATE_NO_WINDOW_IF_WINDOWS = _whf()
+
+
 class _AsyncCM:
     """Minimal async context manager returning a fixed value."""
 
@@ -450,6 +457,8 @@ class TestHttpSessionLifecycle:
              patch("plugins.platforms.whatsapp.adapter.asyncio.sleep", new_callable=AsyncMock):
             await adapter.disconnect()
 
+        # creationflags added 2026-09-12: this taskkill spawns from the windowless
+        # pythonw gateway, so without CREATE_NO_WINDOW it flashes a console.
         mock_run.assert_called_once_with(
             ["taskkill", "/PID", "12345", "/T"],
             capture_output=True,
@@ -457,6 +466,7 @@ class TestHttpSessionLifecycle:
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            creationflags=_CREATE_NO_WINDOW_IF_WINDOWS,
         )
         mock_proc.terminate.assert_not_called()
         mock_proc.kill.assert_not_called()
